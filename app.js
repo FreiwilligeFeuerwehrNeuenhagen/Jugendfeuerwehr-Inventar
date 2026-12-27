@@ -320,7 +320,410 @@ async function demoEdge(act,p){
  if(act==="reset"){let a=demoStore.accounts.find(a=>a.user_id===p.user_id);demoStore.codes[a.login_email]=p.code;demoLog("Zugangscode zurückgesetzt",null,person(a.person_id),"Kein Code gespeichert",true);}
  return {ok:true};
 }
-(async function init(){render();if(configured){state.loading=true;render();try{await roster();}catch(err){notify("Verbindung fehlgeschlagen: "+err.message,true);}finally{state.loading=false;render();}}})();
+// BEGINN GEMEINSAMES APP-PASSWORT MIT SPERRE
+
+let entryMode = configured ? "checking" : "setup";
+let entryCode = null;
+let entryRecoveryCode = null;
+let entryMessage = "";
+
+const entryRecoveryEmail = "admin-start@jf-inventar.example.com";
+const entryOldRoster = roster;
+const entryOldRenderLogin = renderLogin;
+const entryOldLogout = logout;
+const entryOldLogin = login;
+const entryOldRenderAccount = renderAccount;
+
+function clearEntry(mode="checking"){
+  entryCode=null;
+  entryRecoveryCode=null;
+  entryMode=mode;
+  entryMessage="";
+  state.roster=[];
+}
+
+async function entryState(){
+  const s=await raw("/rest/v1/rpc/app_gate_state",{
+    method:"POST",body:{}
+  });
+
+  if(typeof s?.configured!=="boolean" ||
+     typeof s?.locked!=="boolean")
+    throw new Error("App-Passwort-Status konnte nicht geprüft werden.");
+
+  return s;
+}
+
+async function entryOpen(code){
+  const g=generation;
+
+  const r=await raw("/rest/v1/rpc/app_gate_open",{
+    method:"POST",
+    body:{p_code:code}
+  });
+
+  if(g!==generation)throw new Error("Sitzung beendet.");
+
+  if(!r?.ok||!Array.isArray(r.roster)){
+    clearEntry(r?.locked?"blocked":"challenge");
+    entryMessage=r?.message||"Anmeldung fehlgeschlagen.";
+    return false;
+  }
+
+  entryCode=code;
+  state.roster=r.roster;
+  entryMode="open";
+  entryMessage="";
+  lastActivity=Date.now();
+  return true;
+}
+
+roster=async function(){
+  if(state.demo||!configured)return entryOldRoster();
+
+  const g=generation;
+  const gate=await entryState();
+
+  if(g!==generation)return;
+
+  if(!gate.configured){
+    clearEntry("setup");
+    return entryOldRoster();
+  }
+
+  if(gate.locked){
+    clearEntry("blocked");
+    return;
+  }
+
+  if(!entryCode){
+    clearEntry("challenge");
+    return;
+  }
+
+  await entryOpen(entryCode);
+};
+
+function entryHeader(){
+  return '<header class="brand"><h1>INVENTAR<span class="accent">LISTE</span></h1><p class="muted">'+
+    e(config.title||"Jugendfeuerwehr Neuenhagen")+'</p></header>';
+}
+
+function entryForm(kind,title,label,field,action){
+  return headline(title)+
+    '<div class="panel"><div style="text-align:center;font-size:2.5rem;margin:0 0 15px">🔒</div>'+
+    '<form data-form="'+kind+'"><label for="entry-code">'+label+'</label>'+
+    '<input id="entry-code" name="'+field+'" type="password" maxlength="72" autocomplete="off" required placeholder="Passwort eingeben">'+
+    '<div id="entry-error" role="alert">'+
+    (entryMessage?'<p class="bad">'+e(entryMessage)+'</p>':"")+
+    '</div><div class="actions"><button type="submit" class="btn primary full">'+action+'</button></div></form>'+
+    (kind!=="entry-login"?
+      '<div class="actions">'+btn("entry-cancel","Abbrechen","full")+'</div>':"")+
+    '</div>';
+}
+
+renderLogin=function(){
+  if(state.demo||!configured||
+     entryMode==="setup"||entryMode==="open"){
+    entryOldRenderLogin();
+    return;
+  }
+
+  let body;
+
+  if(entryMode==="checking"){
+    body=headline("Anmelden")+
+      '<div class="panel"><p class="muted">Verbindung wird aufgebaut …</p>'+
+      btn("entry-retry","Erneut versuchen","full")+'</div>';
+
+  }else if(entryMode==="blocked"){
+    body=headline("Anmeldung gesperrt")+
+      '<div class="panel"><div style="text-align:center;font-size:2.5rem;margin:0 0 15px">🔒</div>'+
+      '<p class="bad">Zu viele falsche Passworteingaben.</p>'+
+      '<p>Nur der Hauptadministrator kann die Anmeldung mit beiden Passwörtern wieder freigeben.</p>'+
+      (entryMessage?'<p class="bad">'+e(entryMessage)+'</p>':"")+
+      btn("entry-recover","Anmeldung entsperren","primary full")+
+      '<div class="actions">'+btn("entry-retry","Status aktualisieren","full")+'</div></div>';
+
+  }else if(entryMode==="recovery-code"){
+    body=entryForm(
+      "entry-recovery-code",
+      "Anmeldung entsperren",
+      "Gemeinsames App-Passwort",
+      "entry_code",
+      "Weiter"
+    );
+
+  }else if(entryMode==="recovery-personal"){
+    body=entryForm(
+      "entry-recovery-personal",
+      "Hauptadmin bestätigen",
+      "Persönliches Passwort",
+      "personal_code",
+      "Entsperren"
+    );
+
+  }else{
+    body=entryForm(
+      "entry-login",
+      "Anmelden",
+      "App-Passwort",
+      "entry_code",
+      "Anmelden"
+    );
+  }
+
+  layout(entryHeader()+body);
+};
+
+logout=async function(...args){
+  if(!state.demo&&configured)clearEntry();
+  return entryOldLogout(...args);
+};
+
+login=async function(email,code){
+  if(!state.demo&&configured){
+    const gate=await entryState();
+
+    if(gate.locked){
+      clearEntry("blocked");
+      closeModal();
+      render();
+      throw new Error("Anmeldung gesperrt.");
+    }
+
+    if(gate.configured&&entryMode!=="open"){
+      clearEntry("challenge");
+      closeModal();
+      render();
+      throw new Error("Bitte zuerst das gemeinsame App-Passwort eingeben.");
+    }
+  }
+
+  await entryOldLogin(email,code);
+
+  if(state.me&&!state.demo)entryCode=null;
+};
+
+renderAccount=function(){
+  entryOldRenderAccount();
+
+  if(state.me?.admin&&configured&&!state.demo){
+    root.querySelector(".actions")?.insertAdjacentHTML(
+      "afterbegin",
+      btn("entry-set","App-Passwort ändern","primary")
+    );
+  }
+};
+
+async function entryUnlock(personalCode){
+  if(!entryRecoveryCode)
+    throw new Error("Bitte zuerst das App-Passwort eingeben.");
+
+  const g=generation;
+  let fresh=null,success=false;
+
+  try{
+    fresh=await raw("/auth/v1/token?grant_type=password",{
+      method:"POST",
+      body:{
+        email:entryRecoveryEmail,
+        password:personalCode
+      }
+    });
+
+    if(!fresh?.access_token||g!==generation)
+      throw new Error("Anmeldung fehlgeschlagen.");
+
+    await raw("/rest/v1/rpc/app_gate_unlock",{
+      method:"POST",
+      token:fresh.access_token,
+      body:{p_code:entryRecoveryCode}
+    });
+
+    success=true;
+
+    if(g!==generation)return;
+
+    clearEntry("challenge");
+    setSession(fresh);
+
+    await loadData();
+
+    if(g!==generation)return;
+
+    lastActivity=Date.now();
+    closeModal();
+    setPage("dashboard");
+
+    notify("Anmeldung für alle Betreuer entsperrt.");
+
+  }catch(err){
+    if(g===generation){
+      if(success){
+        await logout(false);
+        notify("Anmeldung entsperrt. Bitte erneut anmelden.",true);
+      }else{
+        clearEntry("blocked");
+        entryMessage="Entsperrung fehlgeschlagen. Bitte beide Passwörter prüfen.";
+        render();
+      }
+    }
+
+  }finally{
+    entryRecoveryCode=null;
+
+    if(fresh?.access_token&&(!success||g!==generation)){
+      try{
+        await raw("/auth/v1/logout?scope=local",{
+          method:"POST",
+          token:fresh.access_token
+        });
+      }catch{}
+    }
+  }
+}
+
+document.addEventListener("click",async ev=>{
+  const b=ev.target.closest("[data-action]");
+  if(!b)return;
+
+  const a=b.dataset.action;
+
+  if(a==="entry-retry"){
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+
+    try{
+      await roster();
+      render();
+    }catch(err){
+      notify("Verbindung fehlgeschlagen: "+err.message,true);
+    }
+
+  }else if(a==="entry-recover"){
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+
+    clearEntry("recovery-code");
+    lastActivity=Date.now();
+    render();
+
+  }else if(a==="entry-cancel"){
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+
+    clearEntry("blocked");
+    render();
+
+  }else if(a==="entry-set"&&state.me?.admin){
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+
+    openModal(
+      "Gemeinsames App-Passwort",
+      '<p class="muted">Dieses Passwort schützt die Namensauswahl aller Betreuer. Persönliche Zugangscodes bleiben unverändert.</p>'+
+      '<label>Neues App-Passwort</label><input name="entry_new" type="password" minlength="6" maxlength="32" autocomplete="new-password" required>'+
+      '<label>App-Passwort wiederholen</label><input name="entry_confirm" type="password" minlength="6" maxlength="32" autocomplete="new-password" required>'+
+      '<p class="muted tiny">Mindestens 6 Zeichen. Teile das neue Passwort ausschließlich mit den Betreuern.</p>',
+      "entry-set",
+      "Speichern"
+    );
+  }
+},true);
+
+document.addEventListener("submit",async ev=>{
+  const f=ev.target;
+  const kind=f.dataset?.form;
+
+  if(![
+    "entry-login",
+    "entry-set",
+    "entry-recovery-code",
+    "entry-recovery-personal"
+  ].includes(kind))return;
+
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+
+  const submit=f.querySelector("[type=submit]");
+  if(!submit||submit.disabled)return;
+
+  const d=Object.fromEntries(new FormData(f).entries());
+  const g=generation;
+
+  submit.disabled=true;
+
+  try{
+    if(kind==="entry-login"){
+      await entryOpen(d.entry_code);
+      if(g===generation)render();
+
+    }else if(kind==="entry-recovery-code"){
+      entryRecoveryCode=d.entry_code;
+      entryMode="recovery-personal";
+      entryMessage="";
+      lastActivity=Date.now();
+      render();
+
+    }else if(kind==="entry-recovery-personal"){
+      await entryUnlock(d.personal_code);
+
+    }else{
+      if(!state.me?.admin)
+        throw new Error("Nur Administratoren.");
+
+      if(d.entry_new!==d.entry_confirm)
+        throw new Error("Die App-Passwörter stimmen nicht überein.");
+
+      if(d.entry_new.length<6||
+         d.entry_new.length>32||
+         new TextEncoder().encode(d.entry_new).length>72||
+         d.entry_new!==d.entry_new.trim())
+        throw new Error("6–32 Zeichen ohne Leerzeichen am Rand verwenden.");
+
+      await auth("/rest/v1/rpc/app_gate_set",{
+        method:"POST",
+        body:{p_code:d.entry_new}
+      });
+
+      if(g!==generation)return;
+
+      clearEntry("challenge");
+      closeModal();
+      notify("App-Passwort gespeichert.");
+    }
+
+  }catch(err){
+    if(g===generation){
+      if(kind==="entry-set"){
+        failModal(err.message);
+      }else{
+        clearEntry(kind==="entry-login"?"checking":"blocked");
+        entryMessage=err.message;
+        render();
+        notify(err.message,true);
+      }
+    }
+
+  }finally{
+    submit.disabled=false;
+  }
+},true);
+
+setInterval(()=>{
+  if(!state.demo&&configured&&!state.session&&!state.me&&
+     ["open","recovery-code","recovery-personal"].includes(entryMode)&&
+     Date.now()-lastActivity>5*60*1000){
+
+    clearEntry(entryMode==="open"?"challenge":"blocked");
+    closeModal();
+    render();
+  }
+},15000);
+
+// ENDE GEMEINSAMES APP-PASSWORT MIT SPERRE
+ (async function init(){render();if(configured){state.loading=true;render();try{await roster();}catch(err){notify("Verbindung fehlgeschlagen: "+err.message,true);}finally{state.loading=false;render();}}})();
 
 // Rechte-/Sperrstatus auch bei geöffneten Formularen prüfen, ohne die Datenliste ständig neu zu laden.
 let accessCheckBusy=false;
