@@ -337,4 +337,114 @@ async function checkAccess(){
 }
 setInterval(checkAccess,60000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkAccess();});
+ 
+// Selbstständiger Passwortwechsel im eigenen Konto
+const oldRenderAccount = renderAccount;
+renderAccount = function () {
+  oldRenderAccount();
+  root.querySelector(".actions")?.insertAdjacentHTML(
+    "afterbegin",
+    btn("own-password", "Passwort ändern", "primary")
+  );
+};
+
+document.addEventListener("click", ev => {
+  if (!ev.target.closest('[data-action="own-password"]') || !state.me) return;
+  openModal(
+    "Passwort ändern",
+    '<label>Bisheriger Zugangscode</label>' +
+    '<input type="password" name="old_code" autocomplete="current-password" required>' +
+    '<label>Neuer Zugangscode</label>' +
+    '<input type="password" name="new_code" autocomplete="new-password" minlength="12" maxlength="72" required>' +
+    '<label>Neuen Zugangscode wiederholen</label>' +
+    '<input type="password" name="confirm_code" autocomplete="new-password" minlength="12" maxlength="72" required>' +
+    '<p class="muted tiny">Mindestens 12 Zeichen, darunter Buchstaben und Zahlen.</p>',
+    "own-password", "Passwort ändern"
+  );
+});
+
+document.addEventListener("submit", async ev => {
+  const f = ev.target;
+  if (!f.matches('form[data-form="own-password"]')) return;
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+
+  const submit = f.querySelector('[type="submit"]');
+  if (submit.disabled || !state.me) return;
+  const d = Object.fromEntries(new FormData(f).entries());
+
+  if (d.new_code !== d.confirm_code) {
+    failModal("Die neuen Zugangscodes stimmen nicht überein.");
+    return;
+  }
+  if (d.new_code === d.old_code) {
+    failModal("Bitte einen anderen Zugangscode wählen.");
+    return;
+  }
+  if (d.new_code.length < 12 ||
+      new TextEncoder().encode(d.new_code).length > 72 ||
+      !/[a-zA-Z]/.test(d.new_code) ||
+      !/[0-9]/.test(d.new_code)) {
+    failModal("Mindestens 12 Zeichen mit Buchstaben und Zahlen.");
+    return;
+  }
+
+  submit.disabled = true;
+  const g = generation;
+  const account = state.me;
+  let fresh = null;
+  let changed = false;
+
+  try {
+    if (state.demo) {
+      if (demoStore.codes[account.login_email] !== d.old_code)
+        throw new Error("Bisheriger Zugangscode ist falsch.");
+      demoStore.codes[account.login_email] = d.new_code;
+      changed = true;
+    } else {
+      try {
+        fresh = await raw("/auth/v1/token?grant_type=password", {
+          method: "POST",
+          body: {
+            email: account.login_email,
+            password: d.old_code
+          }
+        });
+      } catch {
+        throw new Error("Bisheriger Zugangscode falsch oder Anmeldung nicht möglich.");
+      }
+
+      if (!fresh?.access_token ||
+          fresh.user?.id !== account.user_id ||
+          g !== generation)
+        throw new Error("Sitzung ungültig. Bitte erneut anmelden.");
+
+      await raw("/auth/v1/user", {
+        method: "PUT",
+        token: fresh.access_token,
+        body: {password: d.new_code}
+      });
+
+      changed = true;
+    }
+  } catch (err) {
+    failModal(err.message);
+  } finally {
+    if (fresh?.access_token) {
+      try {
+        await raw("/auth/v1/logout?scope=" +
+          (changed ? "global" : "local"), {
+          method: "POST",
+          token: fresh.access_token
+        });
+      } catch {}
+    }
+    submit.disabled = false;
+  }
+
+  if (changed) {
+    if (g === generation) await logout(false);
+    notify("Passwort geändert. Bitte mit dem neuen Zugangscode anmelden.");
+  }
+}, true);
 })();
