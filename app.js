@@ -1,3 +1,4 @@
+(() => {
 "use strict";
 const $=s=>document.querySelector(s), root=$("#app"), modal=$("#modal"), nav=$("#nav"), config=window.JF_CONFIG||{};
 const cats=["Jacke","Hose","Helm","Handschuhe","Stiefel","T-Shirt","Pullover","Parka"];
@@ -336,3 +337,4 @@ async function checkAccess(){
 }
 setInterval(checkAccess,60000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkAccess();});
+})();
