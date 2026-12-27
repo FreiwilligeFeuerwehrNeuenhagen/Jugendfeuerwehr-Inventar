@@ -106,7 +106,7 @@ function renderDashboard(){
  const menus=[];if(["add","edit","issue","return","retire","photos"].some(can))menus.push(["manage","📦","Inventarverwaltung"]);
  if(state.me.admin)menus.push(["people-manage","👥","Benutzerverwaltung"],["access","🔑","Zugriffsverwaltung"]);
  menus.push(["people","👤","Benutzer"],["inventory","📋","Inventar"],["history","🕒","Historie"]);
- layout(top("logout")+headline("Hallo "+ownName()+" 👋","Was möchtest du verwalten?")+ '<div class="grid">'+menus.map(([p,ic,n])=>'<button class="tile" data-action="go" data-id="'+p+'"><span class="tile-icon">'+ic+'</span>'+n+'</button>').join("")+'</div><h2>Bestand im Überblick</h2>'+stats()+btn("refresh","↻ Aktualisieren","full"));
+ layout(headline("Hallo "+ownName()+" 👋","Was möchtest du verwalten?")+ '<div class="grid">'+menus.map(([p,ic,n])=>'<button class="tile" data-action="go" data-id="'+p+'"><span class="tile-icon">'+ic+'</span>'+n+'</button>').join("")+'</div><h2>Bestand im Überblick</h2>'+stats()+btn("refresh","↻ Aktualisieren","full"));
 }
 function renderInventory(){
  const manage=state.page==="manage";
