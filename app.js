@@ -728,4 +728,174 @@ document.addEventListener("submit",async ev=>{
 
 // ENDE SPINDVERWALTUNG
 
+// BEGINN EXKLUSIVES LOESCHRECHT
+
+const canDeletePeople = () =>
+  !!(state.me?.admin && state.me?.active && state.me?.can_delete_users);
+
+const deleteOldAccessEdit = showAccessEdit;
+
+showAccessEdit = function(a){
+  deleteOldAccessEdit(a);
+
+  const form = $('#modal-content form[data-form="access-set"]');
+  if(!form || !a)return;
+
+  if(canDeletePeople() && a.user_id===state.me.user_id && a.admin){
+    form.querySelector('input[name="admin"]')
+      ?.closest("label")
+      ?.insertAdjacentHTML("afterend",
+        '<div class="divider"></div><p class="muted">Sonderberechtigung</p><label class="check"><input type="checkbox" checked disabled> Benutzer löschen</label><p class="muted tiny">Fest diesem Administratorkonto zugeordnet.</p>');
+  }
+
+  if(a.can_delete_users && a.user_id!==state.me.user_id){
+    form.querySelector('[data-action="reset-code"]')?.remove();
+
+    for(const field of ["active","admin"]){
+      const input=form.querySelector('input[name="'+field+'"]');
+
+      if(input?.checked){
+        input.disabled=true;
+        form.insertAdjacentHTML("beforeend",
+          '<input type="hidden" name="'+field+'" value="on">');
+      }
+    }
+  }
+};
+
+const deleteOldRenderPerson = renderPerson;
+
+renderPerson = function(){
+  deleteOldRenderPerson();
+
+  const p=person(state.detail);
+
+  if(state.page!=="person" || !p ||
+     !canDeletePeople() ||
+     p.id===state.me.person_id)return;
+
+  root.querySelector(".heading")?.insertAdjacentHTML(
+    "afterend",
+    btn("delete-person","Benutzer löschen","danger full",p.id)
+  );
+};
+
+document.addEventListener("click",ev=>{
+  const b=ev.target.closest('[data-action="delete-person"]');
+
+  if(!b)return;
+
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+
+  if(!canDeletePeople())return;
+
+  const p=person(b.dataset.id);
+
+  if(!p||p.id===state.me.person_id)return;
+
+  if(state.assignments.some(a=>a.person_id===p.id&&!a.returned_at)){
+    notify("Bitte zuerst alle Kleidungsstücke zurücknehmen.",true);
+    return;
+  }
+
+  if(state.lockers?.some(l=>l.person_id===p.id)){
+    notify("Bitte zuerst den Spind freigeben.",true);
+    return;
+  }
+
+  openModal(
+    "Benutzer löschen",
+    '<p><strong>'+e(p.name)+'</strong> aus der Benutzerverwaltung entfernen?</p><p class="muted">Der Benutzer verschwindet aus der Liste und ein vorhandener Zugang wird gesperrt. Die bisherigen Historieneinträge bleiben erhalten. Diese Aktion ist in der App nicht rückgängig zu machen.</p><label class="check"><input type="checkbox" name="confirm" required> Ich möchte diesen Benutzer löschen.</label>',
+    "delete-person",
+    "Benutzer löschen",
+    p.id
+  );
+},true);
+
+async function deletePersonExclusive(id){
+  if(!canDeletePeople())
+    throw new Error("Keine Löschberechtigung.");
+
+  if(!state.demo)
+    return auth("/rest/v1/rpc/delete_person",{
+      method:"POST",
+      body:{target_id:id}
+    });
+
+  const p=person(id);
+
+  if(!p||p.id===state.me.person_id)
+    throw new Error("Benutzer kann nicht gelöscht werden.");
+
+  if(state.assignments.some(a=>a.person_id===id&&!a.returned_at))
+    throw new Error("Bitte zuerst Kleidung zurücknehmen.");
+
+  if(state.lockers?.some(l=>l.person_id===id))
+    throw new Error("Bitte zuerst den Spind freigeben.");
+
+  demoLog(
+    "Benutzer gelöscht",
+    null,
+    p,
+    "Aus Benutzerliste entfernt; Historie bleibt erhalten."
+  );
+
+  demoStore.people=demoStore.people.filter(x=>x.id!==id);
+  demoStore.accounts=demoStore.accounts.filter(x=>x.person_id!==id);
+}
+
+document.addEventListener("submit",async ev=>{
+  const f=ev.target;
+
+  if(!f.matches('form[data-form="delete-person"]'))return;
+
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+
+  const submit=f.querySelector("[type=submit]");
+
+  if(submit.disabled||
+     !canDeletePeople()||
+     !new FormData(f).has("confirm"))return;
+
+  const g=generation;
+
+  submit.disabled=true;
+
+  try{
+    await deletePersonExclusive(f.dataset.id);
+
+    if(g!==generation)return;
+
+    closeModal();
+
+    await loadData();
+
+    if(g!==generation)return;
+
+    setPage("people-manage");
+
+    notify("Benutzer gelöscht. Historie bleibt erhalten.");
+
+  }catch(err){
+    if(g===generation)failModal(err.message);
+  }finally{
+    submit.disabled=false;
+  }
+},true);
+
+const deleteOldMakeDemo=makeDemo;
+
+makeDemo=function(){
+  const d=deleteOldMakeDemo();
+  const first=d.accounts.find(a=>a.admin);
+
+  if(first)first.can_delete_users=true;
+
+  return d;
+};
+
+// ENDE EXKLUSIVES LOESCHRECHT
+
 })();
