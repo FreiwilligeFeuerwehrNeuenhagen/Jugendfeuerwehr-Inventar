@@ -447,4 +447,285 @@ document.addEventListener("submit", async ev => {
     notify("Passwort geändert. Bitte mit dem neuen Zugangscode anmelden.");
   }
 }, true);
+// BEGINN SPINDVERWALTUNG
+
+rightsMap.lockers = "Spinde zuordnen, wechseln und freigeben";
+state.lockers = [];
+state.lockersError = "";
+
+const lockerFor = pid => state.lockers.find(l => l.person_id === pid);
+const lockerById = id => state.lockers.find(l => l.id === id);
+const lockerSorted = list => [...list].sort((a,b) => a.label.localeCompare(b.label,"de",{numeric:true,sensitivity:"base"}));
+const lockerItems = pid => pid ? state.assignments
+  .filter(a => a.person_id === pid && !a.returned_at)
+  .map(a => item(a.item_id)).filter(i => i && !i.retired)
+  .sort((a,b) => a.inventory_number.localeCompare(b.inventory_number,"de",{numeric:true})) : [];
+
+const lockerOldLoad = loadData;
+loadData = async function(){
+  const g = generation;
+  await lockerOldLoad();
+  try {
+    let list;
+    if(state.demo){
+      demoStore.lockers ??= [
+        {id:"l1",label:"01",person_id:"p4"},
+        {id:"l2",label:"02",person_id:"p5"},
+        {id:"l3",label:"03",person_id:null}
+      ];
+      list = demoStore.lockers;
+    }else{
+      list = await allRows("lockers","label.asc,id.asc");
+    }
+    if(g !== generation) throw new Error("Sitzung beendet");
+    state.lockers = list;
+    state.lockersError = "";
+  }catch(err){
+    if(g !== generation) throw err;
+    state.lockers = [];
+    state.lockersError = err.message;
+  }
+};
+
+const lockerOldLogout = logout;
+logout = async function(...args){
+  state.lockers = [];
+  state.lockersError = "";
+  return lockerOldLogout(...args);
+};
+
+const lockerOldDashboard = renderDashboard;
+renderDashboard = function(){
+  lockerOldDashboard();
+  root.querySelector(".grid")?.insertAdjacentHTML("beforeend",
+    '<button class="tile" data-action="go" data-id="lockers"><span class="tile-icon">🚪</span>Spindverwaltung'+
+    (state.lockersError?"":'<span class="muted tiny">'+state.lockers.filter(l=>!l.person_id).length+' frei</span>')+'</button>');
+};
+
+const lockerOldPerson = renderPerson;
+renderPerson = function(){
+  lockerOldPerson();
+  const p = person(state.detail);
+  if(!p || p.kind !== "Mitglied" || state.page !== "person") return;
+  const l = lockerFor(p.id);
+  let html = '<div class="panel"><div class="row between"><div><span class="muted tiny">Spind</span><h3>'+
+    e(state.lockersError?"Nicht verfügbar":l?"Spind "+l.label:"Nicht zugeordnet")+'</h3></div>'+
+    (l?btn("locker-open","Ansehen","",l.id):"")+'</div>';
+  if(!state.lockersError && can("lockers") && p.active){
+    html += '<div class="actions">'+btn("locker-person",l?"Spind wechseln":"Spind zuordnen","primary",p.id)+
+      (l?btn("locker-release","Freigeben","",l.id):"")+'</div>';
+  }
+  root.querySelector(".heading")?.insertAdjacentHTML("afterend",html+'</div>');
+};
+
+function lockerPill(l){
+  return '<span class="pill '+(l.person_id?"ausgabe":"lager")+'">'+(l.person_id?"Belegt":"Frei")+'</span>';
+}
+
+function renderLockers(){
+  if(state.lockersError){
+    layout(top()+headline("Spindverwaltung")+'<div class="notice err">Spinde konnten nicht geladen werden: '+e(state.lockersError)+'</div>'+btn("refresh","↻ Erneut versuchen","full"));
+    return;
+  }
+  const total=state.lockers.length, free=state.lockers.filter(l=>!l.person_id).length;
+  layout(top()+headline("Spindverwaltung")+
+    '<div class="stats">'+[["Spinde gesamt",total,"Alle",""],["Belegt",total-free,"Belegt","accent"],["Frei",free,"Frei","good"]].map(([label,n,filter,color])=>
+    '<button class="stat" data-action="locker-filter" data-id="'+filter+'"><small>'+label+'</small><strong class="'+color+'">'+n+'</strong></button>').join("")+'</div>'+
+    (state.me.admin?btn("locker-add","＋ Spinde anlegen","primary full"):"")+
+    '<div class="toolbar"><input id="locker-search" class="search" value="'+e(state.query)+'" placeholder="Spindnummer oder Name …" aria-label="Spind suchen"><select id="locker-filter" aria-label="Belegung">'+
+    ["Alle","Belegt","Frei"].map(v=>option(v,v==="Alle"?"Alle Spinde":v,state.status===v)).join("")+'</select></div>'+
+    '<div class="row wrap">'+btn("refresh","↻ Aktualisieren")+(can("export")?btn("locker-export","↓ Excel-Export","primary"):"")+'</div><div id="locker-results"></div>');
+  updateLockers();
+}
+
+function updateLockers(){
+  const out=$("#locker-results");if(!out)return;
+  const list=lockerSorted(state.lockers).filter(l=>
+    (state.status==="Alle"||state.status===(l.person_id?"Belegt":"Frei")) &&
+    match([l.label,"Spind "+l.label,person(l.person_id)?.name],state.query));
+  out.innerHTML='<div class="grid">'+(list.map(l=>
+    '<button class="tile" data-action="locker-open" data-id="'+e(l.id)+'"><span class="tile-icon">🚪</span><strong>Spind '+e(l.label)+'</strong><span class="muted">'+
+    e(l.person_id?(person(l.person_id)?.name||"Person nicht gefunden"):"Nicht zugeordnet")+'</span>'+lockerPill(l)+'</button>').join("")||
+    blank(state.lockers.length?"Keine passenden Spinde.":"Noch keine Spinde angelegt."))+'</div>';
+}
+
+function renderLocker(){
+  const l=lockerById(state.detail);
+  if(!l){setPage("lockers");return;}
+  const child=person(l.person_id), clothes=lockerItems(l.person_id);
+  const buttons=[];
+  if(can("lockers")){
+    if(l.person_id)buttons.push(btn("locker-release","Spind freigeben","",l.id));
+    else buttons.push(btn("locker-assign","Kind zuordnen","primary",l.id));
+  }
+  if(state.me.admin)buttons.push(btn("locker-rename","Bezeichnung ändern","",l.id));
+  layout(top("lockers")+headline("Spind "+l.label)+
+    '<div class="panel"><div class="row between"><h3>'+e(child?.name||"Nicht zugeordnet")+'</h3>'+lockerPill(l)+'</div>'+
+    (buttons.length?'<div class="actions">'+buttons.join("")+'</div>':"")+'</div><h2>Zugeordnete Ausstattung</h2>'+
+    (l.person_id?table(["Kategorie","Inventarnr.","Größe","Zustand"],clothes.map(i=>[e(i.category),e(i.inventory_number),e(i.size),e(i.condition)]))+
+    '<p class="muted tiny">'+clothes.length+' ausgegebene Kleidungsstücke</p>':blank("Dieser Spind ist frei."))+
+    '<h2>Spindhistorie</h2>'+historyList(state.history.filter(h=>h.locker_id===l.id)));
+}
+
+const lockerOldRender = render;
+render = function(){
+  if(state.me && state.page==="lockers"){renderLockers();return;}
+  if(state.me && state.page==="locker"){renderLocker();return;}
+  lockerOldRender();
+};
+
+async function lockerRPC(act,payload){
+  if(!state.demo)return auth("/rest/v1/rpc/locker_mutate",{method:"POST",body:{act,payload}});
+  if((["add","rename"].includes(act)&&!state.me.admin)||(["assign","release"].includes(act)&&!can("lockers")))throw new Error("Keine Berechtigung.");
+  const log=(action,l,p,details)=>{
+    demoLog(action,null,p,details);
+    demoStore.history[0].locker_id=l.id;
+  };
+  if(act==="add"){
+    const labels=payload.labels.map(s=>s.trim());
+    if(!labels.length||labels.length>200||labels.some(s=>!s||s.length>40))throw new Error("1 bis 200 gültige Spindbezeichnungen eingeben.");
+    const keys=labels.map(s=>s.toLowerCase());
+    if(new Set(keys).size!==keys.length||keys.some(k=>state.lockers.some(l=>l.label.toLowerCase()===k)))throw new Error("Spindbezeichnung existiert bereits.");
+    for(const label of labels){
+      const l={id:crypto.randomUUID(),label,person_id:null};
+      demoStore.lockers.push(l);
+      log("Spind angelegt",l,null,"Spind "+label);
+    }
+    return {count:labels.length};
+  }
+  const l=lockerById(payload.id);
+  if(!l)throw new Error("Spind nicht gefunden.");
+  if(act==="rename"){
+    const label=payload.label.trim();
+    if(!label||label.length>40||state.lockers.some(x=>x.id!==l.id&&x.label.toLowerCase()===label.toLowerCase()))throw new Error("Ungültige oder bereits vorhandene Bezeichnung.");
+    log("Spind umbenannt",l,person(l.person_id),"Spind "+l.label+" → Spind "+label);
+    l.label=label;
+  }else if(act==="assign"){
+    const p=person(payload.person_id), previous=lockerFor(p?.id);
+    if(!p?.active||p.kind!=="Mitglied"||l.person_id)throw new Error("Aktives Kind und freier Spind erforderlich.");
+    if((previous?.id||null)!==(payload.previous_id||null))throw new Error("Belegung geändert. Bitte aktualisieren.");
+    if(previous){
+      previous.person_id=null;
+      log("Spind freigegeben (Wechsel)",previous,p,"Spind "+previous.label+" → Spind "+l.label);
+    }
+    l.person_id=p.id;
+    log(previous?"Spind gewechselt":"Spind zugeordnet",l,p,previous?"Spind "+previous.label+" → Spind "+l.label:"Spind "+l.label);
+  }else if(act==="release"){
+    if(!l.person_id||l.person_id!==payload.person_id)throw new Error("Belegung geändert. Bitte aktualisieren.");
+    log("Spind freigegeben",l,person(l.person_id),"Spind "+l.label);
+    l.person_id=null;
+  }else throw new Error("Unbekannte Aktion.");
+  return {};
+}
+
+const lockerOldDemoMutate = demoMutate;
+demoMutate = async function(act,p){
+  if(act==="person_edit"&&!p.active&&lockerFor(p.id))throw new Error("Bitte zuerst den Spind des Mitglieds freigeben.");
+  return lockerOldDemoMutate(act,p);
+};
+
+document.addEventListener("input",ev=>{
+  if(ev.target.id==="locker-search"){
+    state.query=ev.target.value;
+    updateLockers();
+  }
+});
+
+document.addEventListener("change",ev=>{
+  if(ev.target.id==="locker-filter"){
+    state.status=ev.target.value;
+    updateLockers();
+  }
+});
+
+document.addEventListener("click",ev=>{
+  const b=ev.target.closest("[data-action]"), a=b?.dataset.action, id=b?.dataset.id;
+  if(!a?.startsWith("locker-")||!state.me)return;
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+  const l=lockerById(id);
+  if(a==="locker-open"&&l){
+    setPage("locker",id);
+    return;
+  }
+  if(a==="locker-filter"){
+    state.status=id;
+    $("#locker-filter").value=id;
+    updateLockers();
+    return;
+  }
+  if(state.lockersError){
+    notify("Spinddaten nicht verfügbar.",true);
+    return;
+  }
+  if(a==="locker-add"&&state.me.admin){
+    openModal("Spinde anlegen",'<label>Spindnummern / Bezeichnungen</label><textarea name="labels" required placeholder="01, 02, 03 …"></textarea><p class="muted tiny">Eine oder mehrere Nummern, durch Komma oder Zeilenumbruch getrennt. Maximal 200 je Vorgang.</p>',a,"Anlegen");
+  }else if(a==="locker-rename"&&state.me.admin&&l){
+    openModal("Spind umbenennen",'<label>Bezeichnung</label><input name="label" required maxlength="40" value="'+e(l.label)+'">',a,"Speichern",id);
+  }else if(a==="locker-assign"&&can("lockers")&&l&&!l.person_id){
+    const members=state.people.filter(p=>p.active&&p.kind==="Mitglied");
+    if(!members.length){
+      notify("Zuerst ein Jugendmitglied anlegen.",true);
+      return;
+    }
+    openModal("Kind zuordnen",'<p>Spind '+e(l.label)+'</p><label>Jugendmitglied</label><select name="person_id" required><option value="">Bitte auswählen …</option>'+
+      members.map(p=>option(p.id,p.name+(lockerFor(p.id)?" · bisher Spind "+lockerFor(p.id).label:""))).join("")+
+      '</select><p class="muted tiny">Bei einem Spindwechsel wird der bisherige Spind automatisch frei. Alle Kleidungsstücke bleiben dem Kind zugeordnet.</p>',a,"Zuordnen",id);
+  }else if(a==="locker-person"&&can("lockers")){
+    const p=person(id), free=lockerSorted(state.lockers.filter(x=>!x.person_id));
+    if(!p?.active||p.kind!=="Mitglied")return;
+    if(!free.length){
+      notify("Es ist kein freier Spind vorhanden.",true);
+      return;
+    }
+    openModal(lockerFor(id)?"Spind wechseln":"Spind zuordnen",'<p>'+e(p.name)+'</p><label>Freier Spind</label><select name="locker_id" required><option value="">Bitte auswählen …</option>'+
+      free.map(x=>option(x.id,"Spind "+x.label)).join("")+'</select><p class="muted tiny">Der bisherige Spind wird bei einem Wechsel automatisch frei. Kleidung bleibt zugeordnet.</p>',a,"Speichern",id);
+  }else if(a==="locker-release"&&can("lockers")&&l?.person_id){
+    openModal("Spind freigeben",'<p>Spind '+e(l.label)+' von '+e(person(l.person_id)?.name)+' freigeben?</p><p class="muted tiny">Die Kleidungsstücke bleiben der Person zugeordnet; sie werden nicht automatisch zurückgenommen.</p><input type="hidden" name="person_id" value="'+e(l.person_id)+'">',a,"Freigeben",id);
+  }else if(a==="locker-export"&&can("export")){
+    const rows=[["Spind","Belegung","Name","Kleidungsstücke"],...lockerSorted(state.lockers).map(x=>[x.label,x.person_id?"Belegt":"Frei",person(x.person_id)?.name||"",lockerItems(x.person_id).length])];
+    const clothes=[["Spind","Name","Inventarnummer","Kategorie","Größe","Zustand"],...lockerSorted(state.lockers).flatMap(x=>lockerItems(x.person_id).map(i=>[x.label,person(x.person_id)?.name||"",i.inventory_number,i.category,i.size,i.condition]))];
+    JFXlsx.download([{name:"Spindbelegung",rows},{name:"Ausstattung",rows:clothes}],"JF-Spinde-"+germanDay(new Date())+".xlsx");
+    notify("Excel-Datei erstellt.");
+  }
+},true);
+
+document.addEventListener("submit",async ev=>{
+  const f=ev.target, kind=f.dataset?.form;
+  if(!kind?.startsWith("locker-"))return;
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+  const submit=f.querySelector("[type=submit]");
+  if(submit.disabled||!state.me)return;
+  const p=Object.fromEntries(new FormData(f).entries()), id=f.dataset.id, g=generation;
+  submit.disabled=true;
+  let msg="Gespeichert";
+  try{
+    if(kind==="locker-add"){
+      const labels=p.labels.split(/[\r\n,;]+/).map(s=>s.trim()).filter(Boolean);
+      const r=await lockerRPC("add",{labels});
+      msg=r.count+" Spinde angelegt";
+    }else if(kind==="locker-rename"){
+      await lockerRPC("rename",{id,label:p.label});
+    }else if(kind==="locker-assign"||kind==="locker-person"){
+      const pid=kind==="locker-person"?id:p.person_id;
+      await lockerRPC("assign",{id:kind==="locker-person"?p.locker_id:id,person_id:pid,previous_id:lockerFor(pid)?.id||null});
+      msg="Spindzuordnung gespeichert";
+    }else if(kind==="locker-release"){
+      await lockerRPC("release",{id,person_id:p.person_id});
+      msg="Spind freigegeben";
+    }else throw new Error("Unbekannte Spindaktion.");
+    if(g!==generation)return;
+    closeModal();
+    await reload();
+    notify(state.lockersError?msg+". Spinddaten konnten nicht aktualisiert werden.":msg,!!state.lockersError);
+  }catch(err){
+    if(g===generation)failModal(err.message);
+  }finally{
+    submit.disabled=false;
+  }
+},true);
+
+// ENDE SPINDVERWALTUNG
+
 })();
